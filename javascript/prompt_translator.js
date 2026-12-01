@@ -608,7 +608,7 @@
     textarea.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  async function pasteClipboardIntoPrompt(tab) {
+  async function pasteClipboardIntoPrompt(tab, replace = false) {
     const promptArea = findFirst(tab.promptSelectors);
     if (!promptArea) {
       console.warn("[prompt-translator] prompt area not found for", tab.name);
@@ -620,13 +620,18 @@
     }
 
     const clipboardText = await navigator.clipboard.readText();
+    if (replace && !clipboardText) {
+      return false;
+    }
     const currentText = promptArea.value || "";
     const start =
       typeof promptArea.selectionStart === "number" ? promptArea.selectionStart : currentText.length;
     const end =
       typeof promptArea.selectionEnd === "number" ? promptArea.selectionEnd : currentText.length;
-    const nextText = currentText.slice(0, start) + clipboardText + currentText.slice(end);
-    const nextCursor = start + clipboardText.length;
+    const nextText = replace
+      ? clipboardText
+      : currentText.slice(0, start) + clipboardText + currentText.slice(end);
+    const nextCursor = replace ? clipboardText.length : start + clipboardText.length;
 
     applyPromptValue(promptArea, nextText);
     promptArea.focus();
@@ -1133,6 +1138,7 @@
 
     const copyButton = createPromptIconButton("⧉", "Copy");
     const pasteButton = createPromptIconButton("↓", "Paste");
+    const replaceButton = createPromptIconButton("↑↓", "Replace prompt from clipboard");
     const clearButton = createPromptIconButton("×", "Clear");
 
     const fromLabel = document.createElement("span");
@@ -1201,6 +1207,7 @@
     row.appendChild(label);
     row.appendChild(copyButton);
     row.appendChild(pasteButton);
+    row.appendChild(replaceButton);
     row.appendChild(clearButton);
     row.appendChild(fromLabel);
     row.appendChild(fromSelect);
@@ -1257,6 +1264,13 @@
         console.warn("[prompt-translator] failed to paste clipboard text", error);
       }
     });
+    replaceButton.addEventListener("click", async () => {
+      try {
+        await pasteClipboardIntoPrompt(tab, true);
+      } catch (error) {
+        console.warn("[prompt-translator] failed to replace prompt from clipboard", error);
+      }
+    });
     clearButton.addEventListener("click", () => clearPrompt(tab));
     translateButton.addEventListener("click", async () => {
       await translateTabPrompt(tab, { silent: false });
@@ -1271,7 +1285,7 @@
       fromSelect,
       toSelect,
       translateButton,
-      iconButtons: [copyButton, pasteButton, clearButton, swapButton],
+      iconButtons: [copyButton, pasteButton, replaceButton, clearButton, swapButton],
     });
     scheduleRowIconButtonHeightSync(state.rows.get(tab.name));
   }
