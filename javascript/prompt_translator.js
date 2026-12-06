@@ -734,12 +734,54 @@
       : errorMessage
         ? "Retry"
         : button.dataset.ptDefaultLabel;
-    button.title = isBusy ? "" : errorMessage || "";
+    button.title = isBusy ? "" : errorMessage || "Translate prompt (or selected text)";
+  }
+
+  function getSelectionRange(textarea) {
+    if (!textarea) {
+      return null;
+    }
+    const start = typeof textarea.selectionStart === "number" ? textarea.selectionStart : 0;
+    const end = typeof textarea.selectionEnd === "number" ? textarea.selectionEnd : 0;
+    if (end <= start) {
+      return null;
+    }
+    const fullText = textarea.value || "";
+    const selectedText = fullText.slice(start, end);
+    if (!selectedText.trim()) {
+      return null;
+    }
+    return { start, end, text: selectedText };
+  }
+
+  function resolveTranslationTarget(tab, options = {}) {
+    const promptArea = findFirst(tab.promptSelectors);
+    const allowSelection = Boolean(options && options.preferSelection === true);
+    if (!allowSelection) {
+      return { textarea: promptArea, selection: null };
+    }
+
+    const negativeArea = findFirst(tab.negativePromptSelectors || []);
+    if (negativeArea && document.activeElement === negativeArea) {
+      const negativeSelection = getSelectionRange(negativeArea);
+      if (negativeSelection) {
+        return { textarea: negativeArea, selection: negativeSelection };
+      }
+    }
+
+    const promptSelection = getSelectionRange(promptArea);
+    if (promptSelection) {
+      return { textarea: promptArea, selection: promptSelection };
+    }
+
+    return { textarea: promptArea, selection: null };
   }
 
   async function translateTabPrompt(tab, options = {}) {
-    const promptArea = findFirst(tab.promptSelectors);
-    if (!promptArea) {
+    const targetInfo = resolveTranslationTarget(tab, options);
+    const targetArea = targetInfo.textarea;
+    const selection = targetInfo.selection;
+    if (!targetArea) {
       if (!options.silent) {
         console.warn("[prompt-translator] prompt area not found for", tab.name);
       }
@@ -748,7 +790,8 @@
 
     const source = getStoredSource(tab);
     const target = getStoredTarget(tab);
-    const currentText = promptArea.value || "";
+    const fullTextBefore = targetArea.value || "";
+    const currentText = selection ? selection.text : fullTextBefore;
     const rememberedDetectedSource = getLastDetectedSource(tab);
     const useRememberedSource =
       source === "Auto Detect" &&
@@ -767,7 +810,13 @@
         return true;
       }
     }
-    const requestKey = [tab.name, effectiveSource, target, currentText].join("\u0000");
+    const requestKey = [
+      tab.name,
+      selection ? "selection" : "full",
+      effectiveSource,
+      target,
+      currentText,
+    ].join("\u0000");
     let requestPromise = state.translationPromises.get(requestKey);
     const ownsRequest = !requestPromise;
     let requestError = "";
@@ -805,7 +854,7 @@
       if (detectedSource) {
         setLastDetectedSource(tab, detectedSource);
       }
-      if ((promptArea.value || "") !== currentText) {
+      if ((targetArea.value || "") !== fullTextBefore) {
         // User kept typing while request was in flight; drop stale result.
         return true;
       }
@@ -814,9 +863,26 @@
           currentText,
           result.translated_text,
         );
-        applyPromptValue(promptArea, normalizedTranslatedText, {
-          suppressInputEvent: options && options.suppressInputEvent === true,
-        });
+        if (selection) {
+          const nextText =
+            fullTextBefore.slice(0, selection.start) +
+            normalizedTranslatedText +
+            fullTextBefore.slice(selection.end);
+          applyPromptValue(targetArea, nextText, {
+            suppressInputEvent: true,
+          });
+          targetArea.focus();
+          if (typeof targetArea.setSelectionRange === "function") {
+            targetArea.setSelectionRange(
+              selection.start,
+              selection.start + normalizedTranslatedText.length,
+            );
+          }
+        } else {
+          applyPromptValue(targetArea, normalizedTranslatedText, {
+            suppressInputEvent: options && options.suppressInputEvent === true,
+          });
+        }
       }
 
       return true;
@@ -837,10 +903,8 @@
 
     for (const tab of TABS) {
       const promptArea = findFirst(tab.promptSelectors);
-      if (!promptArea) {
-        continue;
-      }
-      if (promptArea === focused) {
+      const negativeArea = findFirst(tab.negativePromptSelectors || []);
+      if ((promptArea && promptArea === focused) || (negativeArea && negativeArea === focused)) {
         return tab;
       }
     }
@@ -1156,6 +1220,7 @@
     const translateButton = document.createElement("button");
     translateButton.type = "button";
     translateButton.textContent = "Translate";
+    translateButton.title = "Translate prompt (or selected text)";
     const templatePrimaryButton = findFirst(tab.generateSelectors);
     if (templatePrimaryButton) {
       translateButton.className = templatePrimaryButton.className;
@@ -1272,8 +1337,12 @@
       }
     });
     clearButton.addEventListener("click", () => clearPrompt(tab));
+    translateButton.addEventListener("mousedown", (event) => {
+      // Keep textarea focus and text selection intact before the click handler runs.
+      event.preventDefault();
+    });
     translateButton.addEventListener("click", async () => {
-      await translateTabPrompt(tab, { silent: false });
+      await translateTabPrompt(tab, { silent: false, preferSelection: true });
     });
     micButton.addEventListener("click", () => {
       startVoiceInput(tab, micButton);
@@ -1362,7 +1431,7 @@
       }
 
       const activeTab = detectActiveTab();
-      await translateTabPrompt(activeTab, { silent: false });
+      await translateTabPrompt(activeTab, { silent: false, preferSelection: true });
     });
   }
 
