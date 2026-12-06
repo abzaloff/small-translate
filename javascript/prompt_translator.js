@@ -738,7 +738,7 @@
   }
 
   function getSelectionRange(textarea) {
-    if (!textarea) {
+    if (!textarea || document.activeElement !== textarea) {
       return null;
     }
     const start = typeof textarea.selectionStart === "number" ? textarea.selectionStart : 0;
@@ -954,14 +954,28 @@
 
   function hookPromptInput(tab) {
     const promptArea = findFirst(tab.promptSelectors);
-    if (!promptArea || promptArea.dataset.ptInputHooked === "1") {
+    if (!promptArea) {
       return;
     }
 
-    promptArea.dataset.ptInputHooked = "1";
-    promptArea.addEventListener("input", () => {
-      scheduleLiveTranslate(tab);
-    });
+    if (promptArea.dataset.ptInputHooked !== "1") {
+      promptArea.dataset.ptInputHooked = "1";
+      promptArea.addEventListener("input", () => {
+        scheduleLiveTranslate(tab);
+      });
+    }
+
+    for (const area of [promptArea, findFirst(tab.negativePromptSelectors || [])]) {
+      if (!area || area.dataset.ptSelectionBlurHooked === "1") {
+        continue;
+      }
+      area.dataset.ptSelectionBlurHooked = "1";
+      area.addEventListener("blur", () => {
+        if (area.selectionEnd > area.selectionStart) {
+          area.setSelectionRange(area.selectionEnd, area.selectionEnd);
+        }
+      });
+    }
   }
 
   function getSpeechRecognitionCtor() {
